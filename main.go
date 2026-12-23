@@ -38,20 +38,34 @@ func loadMap(locale string) {
 	}
 }
 
+// localizationKeyReplacer 将第三方来源常见的弯引号归一化为 ASCII 引号，
+// 使 "Tai’an" 等名称能匹配 zh-CN.json 中以 "'" 为键的条目。
+var localizationKeyReplacer = strings.NewReplacer(
+	"\u2018", "'", // ‘
+	"\u2019", "'", // ’
+	"\u02bc", "'", // ʼ
+	"\u2032", "'", // ′
+	"\u201c", "\"", // “
+	"\u201d", "\"", // ”
+)
+
 func localize(field, value string) string {
+	var table map[string]string
 	switch field {
 	case "country_name":
-		if v, ok := localization.Countries[value]; ok {
-			return v
-		}
+		table = localization.Countries
 	case "region_name":
-		if v, ok := localization.Regions[value]; ok {
-			return v
-		}
+		table = localization.Regions
 	case "city_name":
-		if v, ok := localization.Cities[value]; ok {
-			return v
-		}
+		table = localization.Cities
+	default:
+		return value
+	}
+	if v, ok := table[value]; ok {
+		return v
+	}
+	if v, ok := table[localizationKeyReplacer.Replace(value)]; ok {
+		return v
 	}
 	return value
 }

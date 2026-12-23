@@ -293,7 +293,7 @@ func (g *geoResolver) resolve(addr netip.Addr) geoResult {
 	// 0. 严格缓存优先：每次查询入口先检测内存缓存，命中直接返回，跳过双库查询与在线核验。
 	if c, ok := g.cache.get(addr.String()); ok {
 		return geoResult{
-			Location:      c.Location,
+			Location:      localizeLocation(c.Location),
 			Verified:      c.Verified,
 			Confidence:    c.Confidence,
 			Source:        sourceCache,

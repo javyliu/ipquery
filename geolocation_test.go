@@ -133,6 +133,40 @@ func TestLocalizeLocation(t *testing.T) {
 	}
 }
 
+func TestLocalizeCurlyQuotes(t *testing.T) {
+	orig := localization
+	t.Cleanup(func() { localization = orig })
+	localization.Countries = map[string]string{"CN": "中国"}
+	localization.Regions = map[string]string{"Shandong": "山东省"}
+	localization.Cities = map[string]string{"Tai'an": "泰安", "O'Brien": "奥布莱恩"}
+
+	tests := []struct {
+		field string
+		value string
+		want  string
+	}{
+		{"city_name", "Tai’an", "泰安"},
+		{"city_name", "Tai‘an", "泰安"},
+		{"city_name", "Taiʼan", "泰安"},
+		{"city_name", "Tai′an", "泰安"},
+		{"city_name", "Tai'an", "泰安"},
+		{"city_name", "O’Brien", "奥布莱恩"},
+		{"city_name", "Unknown’City", "Unknown’City"},
+		{"region_name", "Shandong", "山东省"},
+	}
+	for _, tt := range tests {
+		if got := localize(tt.field, tt.value); got != tt.want {
+			t.Errorf("localize(%q, %q) = %q, want %q", tt.field, tt.value, got, tt.want)
+		}
+	}
+
+	got := localizeLocation(Location{CountryCode: "CN", Region: "Shandong Sheng", City: "Tai’an"})
+	want := Location{Country: "中国", CountryCode: "CN", Region: "山东省", City: "泰安"}
+	if got != want {
+		t.Errorf("localizeLocation() = %+v, want %+v", got, want)
+	}
+}
+
 func TestVerificationCache(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "cache.db")
 	c := loadVerificationCache(path)
