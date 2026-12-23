@@ -54,7 +54,7 @@ Query location information by making a GET request to the `/query` endpoint.
 Start the service with both databases:
 
 ```bash
-ipquery -port :80 -db_path ./IP2LOCATION-LITE-DB11.BIN -mmdb_path ./dbip-city-lite.mmdb -local zh-CN
+ipquery -port :80 -db_path ./IP2LOCATION-LITE-DB11.BIN -mmdb_path ./dbip-city-lite.mmdb -locale ./zh-CN.json
 ```
 
 Or with an API key and IP2Location as the primary source:
@@ -88,7 +88,7 @@ ipquery -query 202.106.0.20,8.8.8.8
 | `-whois_timeout` | `3s`                          | Timeout for a single `ipwho.is` request (Go duration, e.g. `3s`, `500ms`)                                                                                 |
 | `-port`          | `:8080`                       | HTTP listen address                                                                                                                                       |
 | `-api_key`       | `$IPQUERY_API_KEY`            | Enables request signature verification                                                                                                                    |
-| `-locale`        | `zh-CN`                       | Localization file base name (`<locale>.json`)                                                                                                             |
+| `-locale`        | `./zh-CN.json`                | Localization JSON file path; the filename stem (e.g. `zh-CN`) is also used as the MMDB language tag                                                      |
 | `-query`         | `""`                          | Query comma-separated IPs directly and exit                                                                                                               |
 
 ### Response Format
@@ -222,13 +222,13 @@ podman run --rm -it -p 8080:8080 \
 
 ## Localization
 
-You can specify the `-locale` option at startup; the default is `zh-CN`.
+`-locale` takes the path to a localization JSON file; the default is `./zh-CN.json`. Its filename stem (without directory and `.json` extension) is also used as the language tag for DB-IP MMDB country names, e.g. `zh-CN.json` -> `zh-CN`.
 
 ```bash
-ipquery -locale=zh-CN
+ipquery -locale=./zh-CN.json
 ```
 
-The corresponding localization file is `zh-CN.json`:
+The localization file format is:
 ```json
 {
   "countries": { "US": "美国", "CN": "中国" },

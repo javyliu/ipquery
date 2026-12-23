@@ -167,6 +167,41 @@ func TestLocalizeCurlyQuotes(t *testing.T) {
 	}
 }
 
+func TestLoadMapByFilename(t *testing.T) {
+	orig := localization
+	t.Cleanup(func() { localization = orig })
+
+	path := filepath.Join(t.TempDir(), "custom-zh.json")
+	content := `{"countries":{"CN":"中国"},"regions":{"Shandong":"山东省"},"cities":{"Tai'an":"泰安"}}`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadMap(path)
+	if got := localize("city_name", "Tai’an"); got != "泰安" {
+		t.Errorf("本地化文件按路径加载失败: got=%q", got)
+	}
+	if got := mmdbLocaleFromPath(path); got != "custom-zh" {
+		t.Errorf("MMDB 语言标签 = %q, want custom-zh", got)
+	}
+}
+
+func TestMMDBLocaleFromPath(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{"./zh-CN.json", "zh-CN"},
+		{"zh-CN.json", "zh-CN"},
+		{"/etc/ipquery/en-US.json", "en-US"},
+		{"zh-CN", "zh-CN"},
+	}
+	for _, tt := range tests {
+		if got := mmdbLocaleFromPath(tt.path); got != tt.want {
+			t.Errorf("mmdbLocaleFromPath(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}
+
 func TestVerificationCache(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "cache.db")
 	c := loadVerificationCache(path)
@@ -311,13 +346,13 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 
 	origResolver := resolver
 	t.Cleanup(func() { resolver = origResolver })
-	loadMap("zh-CN")
+	loadMap("zh-CN.json")
 
 	resolver = &geoResolver{
 		ip2DB:   ip2DB,
 		mmdb:    mm,
 		primary: sourceDBIP,
-		locale:  "zh-CN",
+		locale:  mmdbLocaleFromPath("zh-CN.json"),
 		cache:   loadVerificationCache(""),
 	}
 
@@ -386,7 +421,7 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 		ip2DB:    ip2DB,
 		mmdb:     mm,
 		primary:  sourceDBIP,
-		locale:   "zh-CN",
+		locale:   mmdbLocaleFromPath("zh-CN.json"),
 		verifier: stub,
 		cache:    cache,
 	}
@@ -418,7 +453,7 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 		ip2DB:    ip2DB,
 		mmdb:     mm,
 		primary:  sourceDBIP,
-		locale:   "zh-CN",
+		locale:   mmdbLocaleFromPath("zh-CN.json"),
 		verifier: &stubVerifier{err: os.ErrDeadlineExceeded},
 		cache:    fallbackCache,
 	}

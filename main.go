@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/oschwald/maxminddb-golang"
@@ -27,15 +28,23 @@ var localization = struct {
 	Cities    map[string]string `json:"cities"`
 }{}
 
-func loadMap(locale string) {
-	data, err := os.ReadFile(locale)
+// loadMap 从给定的本地化 JSON 文件路径加载映射表。
+func loadMap(path string) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		log.Printf("警告: 无法加载 localization.json: %v。使用空映射。", err)
+		log.Printf("警告: 无法加载本地化文件 %s: %v。使用空映射。", path, err)
 		return
 	}
 	if err := json.Unmarshal(data, &localization); err != nil {
-		log.Printf("警告: 解析 localization.json 失败: %v。使用空映射。", err)
+		log.Printf("警告: 解析本地化文件 %s 失败: %v。使用空映射。", path, err)
 	}
+}
+
+// mmdbLocaleFromPath 从本地化文件名推导 MMDB names 使用的语言标签，
+// 例如 "./zh-CN.json" -> "zh-CN"。
+func mmdbLocaleFromPath(path string) string {
+	base := filepath.Base(path)
+	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
 // localizationKeyReplacer 将第三方来源常见的弯引号归一化为 ASCII 引号，
@@ -193,7 +202,7 @@ func main() {
 	whoisTimeout := flag.Duration("whois_timeout", defaultWhoisTimeout, "ipwho.is 单次请求超时时间（如 3s、500ms）")
 	listenAddr := flag.String("port", ":8080", "API 监听地址")
 	apiKey = flag.String("api_key", os.Getenv("IPQUERY_API_KEY"), "API Key")
-	locale := flag.String("locale", "zh-CN", "本地化文件")
+	locale := flag.String("locale", "./zh-CN.json", "本地化 JSON 文件路径")
 	flag.Parse()
 
 	if *primary != sourceDBIP && *primary != sourceIP2Location {
@@ -210,7 +219,7 @@ func main() {
 
 	resolver = &geoResolver{
 		primary: *primary,
-		locale:  *locale,
+		locale:  mmdbLocaleFromPath(*locale),
 		cache:   loadVerificationCache(*whoisCache),
 	}
 	defer resolver.cache.close()
