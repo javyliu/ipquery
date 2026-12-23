@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/oschwald/maxminddb-golang"
 	"github.com/pg9182/ip2x"
@@ -65,11 +66,10 @@ type QueryResult struct {
 	Code        string `json:"code"`
 
 	// 交叉验证字段
-	Verified      bool           `json:"verified"`
-	Confidence    string         `json:"confidence"`
-	Source        string         `json:"source"`
-	Discrepancies []string       `json:"discrepancies,omitempty"`
-	Sources       *SourceDetails `json:"sources,omitempty"`
+	Verified      bool     `json:"verified"`
+	Confidence    string   `json:"confidence"`
+	Source        string   `json:"source"`
+	Discrepancies []string `json:"discrepancies,omitempty"`
 
 	Error string `json:"error,omitempty"`
 }
@@ -97,10 +97,6 @@ func queryIP(ip string) QueryResult {
 		return QueryResult{IP: ip, Error: "查询失败: 两个数据源均无结果"}
 	}
 
-	var sources *SourceDetails
-	if resolver.includeSources {
-		sources = &gr.Sources
-	}
 	return QueryResult{
 		IP:            ip,
 		Country:       gr.Location.Country,
@@ -112,7 +108,6 @@ func queryIP(ip string) QueryResult {
 		Confidence:    gr.Confidence,
 		Source:        gr.Source,
 		Discrepancies: gr.Discrepancies,
-		Sources:       sources,
 	}
 }
 
@@ -180,7 +175,8 @@ func main() {
 	dbPath := flag.String("db_path", "./IP2LOCATION-LITE-DB11.BIN", "IP2Location BIN 数据库路径，留空则禁用该数据源")
 	mmdbPath := flag.String("mmdb_path", "./dbip-city-lite.mmdb", "DB-IP City Lite MMDB 数据库路径，留空则禁用该数据源")
 	primary := flag.String("primary", sourceDBIP, "主数据源：dbip 或 ip2location（主源无结果时自动回退）")
-	includeSources := flag.Bool("include_sources", true, "响应中是否包含两个数据源的明细")
+	verifyRemote := flag.Bool("verify_remote", true, "国家或省份不一致时是否调用 ipwho.is 在线核验")
+	whoisCache := flag.String("whois_cache", "./ipquery_whois.json", "ipwho.is 核验结果本地缓存路径，留空禁用缓存")
 	listenAddr := flag.String("port", ":8080", "API 监听地址")
 	apiKey = flag.String("api_key", os.Getenv("IPQUERY_API_KEY"), "API Key")
 	locale := flag.String("locale", "zh-CN", "本地化文件")
@@ -196,9 +192,12 @@ func main() {
 	loadMap(*locale)
 
 	resolver = &geoResolver{
-		primary:        *primary,
-		locale:         *locale,
-		includeSources: *includeSources,
+		primary: *primary,
+		locale:  *locale,
+		cache:   loadVerificationCache(*whoisCache),
+	}
+	if *verifyRemote {
+		resolver.verifier = newWhoisVerifier(2 * time.Second)
 	}
 
 	if *dbPath != "" {
@@ -224,6 +223,10 @@ func main() {
 		defer mm.Close()
 		resolver.mmdb = mm
 		log.Printf("已加载 DB-IP 数据库: %s (%s)", *mmdbPath, mm.Metadata.DatabaseType)
+	}
+
+	if *verifyRemote {
+		log.Printf("已启用 ipwho.is 在线核验，缓存文件: %s", *whoisCache)
 	}
 
 	if *query != "" {

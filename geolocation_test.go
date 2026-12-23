@@ -1,10 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/oschwald/maxminddb-golang"
 	"github.com/pg9182/ip2x"
@@ -103,7 +108,7 @@ func TestLocalizeLocation(t *testing.T) {
 	orig := localization
 	t.Cleanup(func() { localization = orig })
 	localization.Countries = map[string]string{"CN": "中国"}
-	localization.Regions = map[string]string{"Shandong": "山东省"}
+	localization.Regions = map[string]string{"Shandong": "山东省", "Guangdong": "广东省"}
 	localization.Cities = map[string]string{"Jinan": "济南"}
 
 	got := localizeLocation(Location{
@@ -117,11 +122,85 @@ func TestLocalizeLocation(t *testing.T) {
 		t.Errorf("localizeLocation() = %+v, want %+v", got, want)
 	}
 
-	// 本地化文件缺失国家码时回退到 DB-IP 自带名称
 	got = localizeLocation(Location{CountryCode: "ZZ", Country: "测试国"})
 	if got.Country != "测试国" {
 		t.Errorf("country fallback = %q, want 测试国", got.Country)
 	}
+
+	got = localizeLocation(Location{CountryCode: "CN", Region: "Guangdong Sheng"})
+	if got.Region != "广东省" {
+		t.Errorf("省份后缀兜底 = %q, want 广东省", got.Region)
+	}
+}
+
+func TestVerificationCache(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "cache.json")
+	c := loadVerificationCache(path)
+	if _, ok := c.get("8.8.8.8"); ok {
+		t.Fatal("新缓存不应包含数据")
+	}
+
+	loc := Location{Country: "中国", CountryCode: "CN", Region: "广东省", City: "广州"}
+	c.set("119.29.29.29", loc)
+
+	reloaded := loadVerificationCache(path)
+	got, ok := reloaded.get("119.29.29.29")
+	if !ok || *got != loc {
+		t.Fatalf("重新加载缓存失败: got=%v ok=%v", got, ok)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]cachedLocation
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["119.29.29.29"].VerifiedAt == "" {
+		t.Error("缓存条目缺少 verified_at")
+	}
+}
+
+func TestWhoisVerifier(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/8.8.8.8":
+			// 带 fields 参数时 ipwho.is 不返回 success 字段
+			_, _ = w.Write([]byte(`{"country_code":"US","region":"California","city":"Mountain View"}`))
+		case "/1.1.1.1":
+			_, _ = w.Write([]byte(`{"success":false,"message":"Invalid IP address."}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	v := &whoisVerifier{baseURL: srv.URL, client: &http.Client{Timeout: time.Second}}
+	loc, err := v.Lookup(netip.MustParseAddr("8.8.8.8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Location{CountryCode: "US", Region: "California", City: "Mountain View"}
+	if *loc != want {
+		t.Errorf("Lookup() = %+v, want %+v", *loc, want)
+	}
+	if _, err := v.Lookup(netip.MustParseAddr("1.1.1.1")); err == nil {
+		t.Error("期望 success=false 返回错误")
+	}
+	if _, err := v.Lookup(netip.MustParseAddr("9.9.9.9")); err == nil {
+		t.Error("期望 404 返回错误")
+	}
+}
+
+type stubVerifier struct {
+	calls int
+	loc   *Location
+	err   error
+}
+
+func (s *stubVerifier) Lookup(netip.Addr) (*Location, error) {
+	s.calls++
+	return s.loc, s.err
 }
 
 func TestQueryIPWithRealDatabases(t *testing.T) {
@@ -153,14 +232,15 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 
 	origResolver := resolver
 	t.Cleanup(func() { resolver = origResolver })
-	resolver = &geoResolver{
-		ip2DB:          ip2DB,
-		mmdb:           mm,
-		primary:        sourceDBIP,
-		locale:         "zh-CN",
-		includeSources: true,
-	}
 	loadMap("zh-CN")
+
+	resolver = &geoResolver{
+		ip2DB:   ip2DB,
+		mmdb:    mm,
+		primary: sourceDBIP,
+		locale:  "zh-CN",
+		cache:   loadVerificationCache(""),
+	}
 
 	tests := []struct {
 		ip           string
@@ -174,7 +254,7 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 		{"114.114.114.114", confidenceMedium, sourceDBIP, false, "中国", false},
 		{"119.29.29.29", confidenceLow, sourceIP2Location, false, "中国", false},
 		{"2001:4860:4860::8888", confidenceUnverified, sourceDBIP, false, "加拿大", false},
-		{"102.199.8.164", confidenceUnverified, sourceDBIP, false, "毛里求斯", false}, // IP2Location 全 "-" 占位，应回退 DB-IP
+		{"102.199.8.164", confidenceUnverified, sourceDBIP, false, "毛里求斯", false},
 		{"not-an-ip", "", "", false, "", true},
 	}
 
@@ -215,5 +295,53 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 	agree := queryIP("8.8.8.8")
 	if agree.Confidence != confidenceHigh || agree.Source != sourceIP2Location {
 		t.Errorf("国家一致时应遵循主源 ip2location: %+v", agree)
+	}
+
+	// 在线核验：国家冲突（119.29.29.29）与省份不一致（114.114.114.114）触发，
+	// 仅城市不一致（202.106.0.20）不触发；结果写缓存，下次直接采用并标记 json
+	cachePath := filepath.Join(t.TempDir(), "whois.json")
+	stub := &stubVerifier{loc: &Location{CountryCode: "CN", Region: "Guangdong", City: "Guangzhou"}}
+	resolver = &geoResolver{
+		ip2DB:    ip2DB,
+		mmdb:     mm,
+		primary:  sourceDBIP,
+		locale:   "zh-CN",
+		verifier: stub,
+		cache:    loadVerificationCache(cachePath),
+	}
+
+	first := queryIP("119.29.29.29")
+	if first.Source != sourceIPWho || first.CountryCode != "CN" || first.City != "广州" {
+		t.Errorf("首次核验应标记 whois: %+v", first)
+	}
+	second := queryIP("119.29.29.29")
+	if second.Source != sourceJSON || second.City != "广州" || stub.calls != 1 {
+		t.Errorf("再次查询应命中缓存 json 且不再请求远程: %+v calls=%d", second, stub.calls)
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Errorf("核验缓存文件未生成: %v", err)
+	}
+
+	provinceDiff := queryIP("114.114.114.114")
+	if provinceDiff.Source != sourceIPWho || stub.calls != 2 {
+		t.Errorf("省份不一致应触发在线核验: %+v calls=%d", provinceDiff, stub.calls)
+	}
+	cityOnlyDiff := queryIP("202.106.0.20")
+	if cityOnlyDiff.Source != sourceDBIP || stub.calls != 2 {
+		t.Errorf("仅城市不一致不应触发在线核验: %+v calls=%d", cityOnlyDiff, stub.calls)
+	}
+
+	// 在线核验失败时回退到本地裁决规则
+	resolver = &geoResolver{
+		ip2DB:    ip2DB,
+		mmdb:     mm,
+		primary:  sourceDBIP,
+		locale:   "zh-CN",
+		verifier: &stubVerifier{err: os.ErrDeadlineExceeded},
+		cache:    loadVerificationCache(""),
+	}
+	fallback := queryIP("119.29.29.29")
+	if fallback.Source != sourceIP2Location || fallback.CountryCode != "CN" {
+		t.Errorf("核验失败应回退 IP2Location: %+v", fallback)
 	}
 }
