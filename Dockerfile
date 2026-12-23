@@ -17,8 +17,8 @@ RUN go mod download
 COPY . .
 
 # 构建 Go 应用，禁用 CGO，确保静态链接
-RUN CGO_ENABLED=0 GOOS=linux go build -o ipquery .
-# RUN CGO_ENABLED=0 GOOS=dawin GOARCH=arm64 go build -o ipquery .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o ipquery .
+# RUN CGO_ENABLED=0 GOOS=dawin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ipquery .
 
 # 使用空镜像运行静态二进制，避免操作系统组件及其漏洞
 FROM scratch
@@ -28,7 +28,6 @@ WORKDIR /app/
 
 # 复制可执行文件、翻译资源和 CA 证书
 COPY --from=builder /app/ipquery ./ipquery
-COPY --from=builder /app/zh-CN.json ./zh-CN.json
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 # 暴露应用端口（根据你的应用修改端口号）
@@ -37,6 +36,7 @@ EXPOSE 8080
 # 运行时需挂载数据库文件，例如：
 # -v ./IP2LOCATION-LITE-DB11.BIN:/app/IP2LOCATION-LITE-DB11.BIN
 # -v ./dbip-city-lite.mmdb:/app/dbip-city-lite.mmdb
+# -v ./zh-CN.json:/app/zh-CN.json
 
 # 运行应用
 CMD ["./ipquery"]
