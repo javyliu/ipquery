@@ -204,7 +204,7 @@ Mount both database files into the container:
 podman run --rm -it -p 8080:8080 \
   -v ./IP2LOCATION-LITE-DB11.BIN:/app/IP2LOCATION-LITE-DB11.BIN \
   -v ./dbip-city-lite.mmdb:/app/dbip-city-lite.mmdb \
-  javyliu/ipquery:v1.0.1
+  javyliu/ipquery:v1.0.8
 ```
 
 To specify an `IPQUERY_API_KEY` environment variable:
@@ -215,7 +215,7 @@ podman run --rm -it -p 8080:8080 \
   -v ./dbip-city-lite.mmdb:/app/dbip-city-lite.mmdb \
   -v ./zh-CN.json:/app/zh-CN.json \
   -e IPQUERY_API_KEY=xxxx \
-  javyliu/ipquery:v1.0.2
+  javyliu/ipquery:v1.0.8
 ```
 
 ## Localization
