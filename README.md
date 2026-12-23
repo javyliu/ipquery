@@ -15,7 +15,7 @@ Either database can be disabled by passing an empty path (e.g. `-mmdb_path=""`),
 
 - Simple REST API endpoint and CLI query mode
 - **Cross-validation** between IP2Location and DB-IP City Lite: compares ISO country code, region and city, and reports agreement/confidence
-- **Online verification & local cache**: when the two databases disagree on country or province, the service queries `ipwho.is` and stores the verified result in a local SQLite database (`ipquery_whois.db`, WAL mode), loaded into an in-memory cache at startup. Every query checks the cache first; on a hit it returns immediately with `source: "cache"` without touching either local database or the network. `source` is `ipwho` for a live verification and `cache` for a cached one. If verification fails, it falls back to the local rule (country conflict → IP2Location; otherwise DB-IP by default)
+- **Online verification & local cache**: when the two databases disagree on country or province, the service queries `ipwho.is` and stores the verified result in a local SQLite database (`ipquery_whois.db`, WAL mode), loaded into an in-memory cache at startup. Every query checks the cache first; on a hit it returns immediately with `source: "cache"` without touching either local database or the network. `source` is `ipwho` for a live verification and `cache` for a cached one. Requests time out after `-whois_timeout` (default `3s`); on timeout or any verification error, the service falls back to the `-primary` source (default `dbip`) and sets `source` to the actual source used (`dbip` or `ip2location`)
 - DB-IP is used as the primary source by default (configurable with `-primary`); if the primary source has no data, the service automatically falls back to the other source
 - IPv6 support through DB-IP (IPv4-only IP2Location lookups are skipped for IPv6 instead of returning corrupted records)
 - Localization via `zh-CN.json`
@@ -82,9 +82,10 @@ ipquery -query 202.106.0.20,8.8.8.8
 | ---------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `-db_path`       | `./IP2LOCATION-LITE-DB11.BIN` | IP2Location BIN path; empty disables this source                                                                                     |
 | `-mmdb_path`     | `./dbip-city-lite.mmdb`       | DB-IP City Lite MMDB path; empty disables this source                                                                                |
-| `-primary`       | `dbip`                        | Primary source (`dbip` or `ip2location`) used when countries agree; ignored on country-code conflicts, where IP2Location always wins |
-| `-verify_remote` | `true`                        | Query `ipwho.is` when country or province disagrees (2s timeout; failure falls back to local resolution)                             |
+| `-primary`       | `dbip`                        | Primary source (`dbip` or `ip2location`), prioritized on `ipwho.is` errors; when remote verification is disabled, IP2Location wins country-code conflicts |
+| `-verify_remote` | `true`                        | Query `ipwho.is` when country or province disagrees; on error falls back to `-primary`                                               |
 | `-whois_cache`   | `./ipquery_whois.db`          | Local SQLite cache path for verified results; empty disables caching                                                                 |
+| `-whois_timeout` | `3s`                          | Timeout for a single `ipwho.is` request (Go duration, e.g. `3s`, `500ms`)                                                           |
 | `-port`          | `:8080`                       | HTTP listen address                                                                                                                  |
 | `-api_key`       | `$IPQUERY_API_KEY`            | Enables request signature verification                                                                                               |
 | `-locale`        | `zh-CN`                       | Localization file base name (`<locale>.json`)                                                                                        |
@@ -154,7 +155,7 @@ Cross-validation fields:
 - `confidence`:
   - `high` — both sources agree on country, region and city
   - `medium` — country code agrees, but region and/or city differs
-  - `low` — country codes differ; online verification is attempted (see below), otherwise IP2Location is used
+  - `low` — country codes differ; online verification is attempted (see below), otherwise `-primary` is used on errors (IP2Location when remote verification is disabled)
   - `unverified` — only one source has data (e.g. IPv6 with an IPv4-only IP2Location database)
 - `source`: Which source supplied the returned location:
   - `dbip` / `ip2location` — local database (no online verification needed or verification failed)

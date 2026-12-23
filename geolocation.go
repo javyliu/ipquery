@@ -33,6 +33,7 @@ const (
 
 	defaultWhoisBaseURL   = "https://ipwho.is"
 	defaultWhoisCachePath = "./ipquery_whois.db"
+	defaultWhoisTimeout   = 3 * time.Second
 )
 
 // Location 表示一个数据源返回的原始地理位置信息（未经本地化）。
@@ -308,20 +309,26 @@ func (g *geoResolver) resolve(addr netip.Addr) geoResult {
 	// 1. 国家或省份不一致时，通过 ipwho.is 在线核验并落盘，标记为 ipwho
 	needsVerify := slices.Contains(res.Discrepancies, "country_code") ||
 		slices.Contains(res.Discrepancies, "province")
+	verifyFailed := false
 	if needsVerify && g.verifier != nil {
 		verified, err := g.verifier.Lookup(addr)
-		if err != nil {
+		switch {
+		case err != nil:
+			verifyFailed = true
 			log.Printf("警告: ipwho.is 核验 %s 失败: %v", addr, err)
-		} else if verified != nil && !isLocationEmpty(*verified) {
+		case verified != nil && !isLocationEmpty(*verified):
 			res.Location = localizeLocation(*verified)
 			res.Source = sourceIPWho
 			g.cache.set(addr.String(), res)
 			return res
+		default:
+			verifyFailed = true
 		}
 	}
 
-	// 2. 在线核验不可用或未触发时，回退到本地裁决规则
-	countryConflict := slices.Contains(res.Discrepancies, "country_code")
+	// 2. 在线核验报错时优先采用 -primary 结果（source 为实际来源 dbip / ip2location）；
+	// 未启用或未触发在线核验时沿用本地裁决规则（国家冲突取 IP2Location）
+	countryConflict := !verifyFailed && slices.Contains(res.Discrepancies, "country_code")
 	picked, source := g.selectSource(ip2Raw, dbipRaw, countryConflict)
 	if picked == nil {
 		return res

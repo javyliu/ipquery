@@ -224,6 +224,19 @@ func TestWhoisVerifier(t *testing.T) {
 	}
 }
 
+func TestWhoisVerifierTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"country_code":"CN","region":"Guangdong","city":"Guangzhou"}`))
+	}))
+	defer srv.Close()
+
+	v := &whoisVerifier{baseURL: srv.URL, client: &http.Client{Timeout: 50 * time.Millisecond}}
+	if _, err := v.Lookup(netip.MustParseAddr("119.29.29.29")); err == nil {
+		t.Fatal("超时后应返回错误")
+	}
+}
+
 type stubVerifier struct {
 	calls int
 	loc   *Location
@@ -365,17 +378,34 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 		t.Errorf("仅城市不一致不应触发在线核验: %+v calls=%d", cityOnlyDiff, stub.calls)
 	}
 
-	// 在线核验失败时回退到本地裁决规则
+	// 在线核验报错时优先使用 primary 结果，source 标记为实际来源
+	fallbackCache := loadVerificationCache("")
 	resolver = &geoResolver{
 		ip2DB:    ip2DB,
 		mmdb:     mm,
 		primary:  sourceDBIP,
 		locale:   "zh-CN",
 		verifier: &stubVerifier{err: os.ErrDeadlineExceeded},
-		cache:    loadVerificationCache(""),
+		cache:    fallbackCache,
 	}
 	fallback := queryIP("119.29.29.29")
+	if fallback.Source != sourceDBIP || fallback.CountryCode != "SG" || fallback.Confidence != confidenceLow {
+		t.Errorf("核验报错时应使用 primary=dbip: %+v", fallback)
+	}
+	resolver.primary = sourceIP2Location
+	fallback = queryIP("119.29.29.29")
 	if fallback.Source != sourceIP2Location || fallback.CountryCode != "CN" {
-		t.Errorf("核验失败应回退 IP2Location: %+v", fallback)
+		t.Errorf("核验报错时应使用 primary=ip2location: %+v", fallback)
+	}
+	// 主源缺失时回退另一数据源
+	resolver.mmdb = nil
+	fallback = queryIP("119.29.29.29")
+	if fallback.Source != sourceIP2Location || fallback.CountryCode != "CN" {
+		t.Errorf("primary=ip2location 且主源缺失时应回退另一源: %+v", fallback)
+	}
+	resolver.primary = sourceDBIP
+	fallback = queryIP("119.29.29.29")
+	if fallback.Source != sourceIP2Location || fallback.CountryCode != "CN" {
+		t.Errorf("primary=dbip 且主源缺失时应回退另一源: %+v", fallback)
 	}
 }

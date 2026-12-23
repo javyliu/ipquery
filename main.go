@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/oschwald/maxminddb-golang"
 	"github.com/pg9182/ip2x"
@@ -177,6 +176,7 @@ func main() {
 	primary := flag.String("primary", sourceDBIP, "主数据源：dbip 或 ip2location（主源无结果时自动回退）")
 	verifyRemote := flag.Bool("verify_remote", true, "国家或省份不一致时是否调用 ipwho.is 在线核验")
 	whoisCache := flag.String("whois_cache", defaultWhoisCachePath, "ipwho.is 核验结果 SQLite 缓存路径，留空禁用缓存")
+	whoisTimeout := flag.Duration("whois_timeout", defaultWhoisTimeout, "ipwho.is 单次请求超时时间（如 3s、500ms）")
 	listenAddr := flag.String("port", ":8080", "API 监听地址")
 	apiKey = flag.String("api_key", os.Getenv("IPQUERY_API_KEY"), "API Key")
 	locale := flag.String("locale", "zh-CN", "本地化文件")
@@ -188,6 +188,9 @@ func main() {
 	if *dbPath == "" && *mmdbPath == "" {
 		log.Fatal("错误: 至少需要配置一个数据源（-db_path 或 -mmdb_path）")
 	}
+	if *whoisTimeout <= 0 {
+		log.Fatal("错误: -whois_timeout 必须大于 0")
+	}
 
 	loadMap(*locale)
 
@@ -198,7 +201,7 @@ func main() {
 	}
 	defer resolver.cache.close()
 	if *verifyRemote {
-		resolver.verifier = newWhoisVerifier(2 * time.Second)
+		resolver.verifier = newWhoisVerifier(*whoisTimeout)
 	}
 
 	if *dbPath != "" {
