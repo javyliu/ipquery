@@ -8,15 +8,17 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 
+	"github.com/oschwald/maxminddb-golang"
 	"github.com/pg9182/ip2x"
 )
 
 var (
-	apiKey *string
-	db     *ip2x.DB
+	apiKey   *string
+	resolver *geoResolver
 )
 
 var localization = struct {
@@ -61,7 +63,15 @@ type QueryResult struct {
 	Region      string `json:"province"`
 	City        string `json:"city"`
 	Code        string `json:"code"`
-	Error       string `json:"error,omitempty"`
+
+	// 交叉验证字段
+	Verified      bool           `json:"verified"`
+	Confidence    string         `json:"confidence"`
+	Source        string         `json:"source"`
+	Discrepancies []string       `json:"discrepancies,omitempty"`
+	Sources       *SourceDetails `json:"sources,omitempty"`
+
+	Error string `json:"error,omitempty"`
 }
 
 func md5sign(str string) string {
@@ -73,6 +83,37 @@ func writeJSONError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func queryIP(ip string) QueryResult {
+	ip = strings.TrimSpace(ip)
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return QueryResult{IP: ip, Error: "无效的 IP 地址"}
+	}
+
+	gr := resolver.resolve(addr)
+	if gr.Source == "" {
+		return QueryResult{IP: ip, Error: "查询失败: 两个数据源均无结果"}
+	}
+
+	var sources *SourceDetails
+	if resolver.includeSources {
+		sources = &gr.Sources
+	}
+	return QueryResult{
+		IP:            ip,
+		Country:       gr.Location.Country,
+		CountryCode:   gr.Location.CountryCode,
+		Region:        gr.Location.Region,
+		City:          gr.Location.City,
+		Code:          "0",
+		Verified:      gr.Verified,
+		Confidence:    gr.Confidence,
+		Source:        gr.Source,
+		Discrepancies: gr.Discrepancies,
+		Sources:       sources,
+	}
 }
 
 func queryHandler(w http.ResponseWriter, r *http.Request) {
@@ -102,25 +143,7 @@ func queryHandler(w http.ResponseWriter, r *http.Request) {
 	ips := strings.Split(ipParam, ",")
 	results := make([]QueryResult, 0, len(ips))
 	for _, ip := range ips {
-		ip = strings.TrimSpace(ip)
-		if ip == "" {
-			results = append(results, QueryResult{IP: ip, Error: "无效的 IP 地址"})
-			continue
-		}
-		r, err := db.LookupString(ip)
-		if err != nil {
-			results = append(results, QueryResult{IP: ip, Error: fmt.Sprintf("查询失败: %v", err)})
-			continue
-		}
-		countryCode, _ := r.GetString(ip2x.CountryCode)
-		results = append(results, QueryResult{
-			IP:          ip,
-			Country:     localize("country_name", countryCode),
-			CountryCode: countryCode,
-			Region:      localize("region_name", getStringOrEmpty(r, ip2x.Region)),
-			City:        localize("city_name", getStringOrEmpty(r, ip2x.City)),
-			Code:        "0",
-		})
+		results = append(results, queryIP(ip))
 	}
 
 	if len(results) == 1 {
@@ -143,20 +166,7 @@ func getStringOrEmpty(r ip2x.Record, field ip2x.DBField) string {
 func runQueryMode(ips []string) {
 	results := make([]QueryResult, 0, len(ips))
 	for _, ip := range ips {
-		ip = strings.TrimSpace(ip)
-		if ip == "" {
-			results = append(results, QueryResult{IP: ip, Error: "无效的 IP 地址"})
-			continue
-		}
-		r, _ := db.LookupString(ip)
-		countryCode, _ := r.GetString(ip2x.CountryCode)
-		results = append(results, QueryResult{
-			IP:          ip,
-			Country:     localize("country_name", countryCode),
-			CountryCode: countryCode,
-			Region:      localize("region_name", getStringOrEmpty(r, ip2x.Region)),
-			City:        localize("city_name", getStringOrEmpty(r, ip2x.City)),
-		})
+		results = append(results, queryIP(ip))
 	}
 	if data, err := json.MarshalIndent(results, "", "  "); err == nil {
 		fmt.Println(string(data))
@@ -167,23 +177,53 @@ func runQueryMode(ips []string) {
 
 func main() {
 	query := flag.String("query", "", "直接查询 IP 地址（以逗号分隔）")
-	dbPath := flag.String("db_path", "./IP2LOCATION-LITE-DB3.BIN", "数据库路径")
+	dbPath := flag.String("db_path", "./IP2LOCATION-LITE-DB11.BIN", "IP2Location BIN 数据库路径，留空则禁用该数据源")
+	mmdbPath := flag.String("mmdb_path", "./dbip-city-lite.mmdb", "DB-IP City Lite MMDB 数据库路径，留空则禁用该数据源")
+	primary := flag.String("primary", sourceDBIP, "主数据源：dbip 或 ip2location（主源无结果时自动回退）")
+	includeSources := flag.Bool("include_sources", true, "响应中是否包含两个数据源的明细")
 	listenAddr := flag.String("port", ":8080", "API 监听地址")
 	apiKey = flag.String("api_key", os.Getenv("IPQUERY_API_KEY"), "API Key")
 	locale := flag.String("locale", "zh-CN", "本地化文件")
 	flag.Parse()
 
+	if *primary != sourceDBIP && *primary != sourceIP2Location {
+		log.Fatalf("错误: 无效的 -primary 值 %q，仅支持 dbip 或 ip2location", *primary)
+	}
+	if *dbPath == "" && *mmdbPath == "" {
+		log.Fatal("错误: 至少需要配置一个数据源（-db_path 或 -mmdb_path）")
+	}
+
 	loadMap(*locale)
 
-	f, err := os.Open(*dbPath)
-	if err != nil {
-		log.Fatalf("错误: 无法打开数据库文件 %s: %v", *dbPath, err)
+	resolver = &geoResolver{
+		primary:        *primary,
+		locale:         *locale,
+		includeSources: *includeSources,
 	}
-	defer f.Close()
 
-	db, err = ip2x.New(f)
-	if err != nil {
-		log.Fatalf("错误: 无法初始化数据库 %s: %v", *dbPath, err)
+	if *dbPath != "" {
+		f, err := os.Open(*dbPath)
+		if err != nil {
+			log.Fatalf("错误: 无法打开 IP2Location 数据库文件 %s: %v", *dbPath, err)
+		}
+		defer f.Close()
+
+		ip2DB, err := ip2x.New(f)
+		if err != nil {
+			log.Fatalf("错误: 无法初始化 IP2Location 数据库 %s: %v", *dbPath, err)
+		}
+		resolver.ip2DB = ip2DB
+		log.Printf("已加载 IP2Location 数据库: %s (IPv6=%v)", *dbPath, ip2DB.HasIPv6())
+	}
+
+	if *mmdbPath != "" {
+		mm, err := maxminddb.Open(*mmdbPath)
+		if err != nil {
+			log.Fatalf("错误: 无法打开 DB-IP 数据库文件 %s: %v", *mmdbPath, err)
+		}
+		defer mm.Close()
+		resolver.mmdb = mm
+		log.Printf("已加载 DB-IP 数据库: %s (%s)", *mmdbPath, mm.Metadata.DatabaseType)
 	}
 
 	if *query != "" {
