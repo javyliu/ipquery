@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -16,20 +17,22 @@ import (
 
 	"github.com/oschwald/maxminddb-golang"
 	"github.com/pg9182/ip2x"
+	_ "modernc.org/sqlite"
 )
 
 const (
 	sourceDBIP        = "dbip"
 	sourceIP2Location = "ip2location"
 	sourceIPWho       = "ipwho"
-	sourceJSON        = "json"
+	sourceCache       = "cache"
 
 	confidenceHigh       = "high"
 	confidenceMedium     = "medium"
 	confidenceLow        = "low"
 	confidenceUnverified = "unverified"
 
-	defaultWhoisBaseURL = "https://ipwho.is"
+	defaultWhoisBaseURL   = "https://ipwho.is"
+	defaultWhoisCachePath = "./ipquery_whois.db"
 )
 
 // Location 表示一个数据源返回的原始地理位置信息（未经本地化）。
@@ -121,90 +124,157 @@ func (v *whoisVerifier) Lookup(addr netip.Addr) (*Location, error) {
 	return &loc, nil
 }
 
+// cachedLocation 保存 ipwho.is 核验结果及当时的交叉验证元数据，
+// 使缓存命中时即使跳过双库查询也能返回一致的 verified / confidence / discrepancies。
 type cachedLocation struct {
 	Location
-	VerifiedAt string `json:"verified_at"`
+	Verified      bool     `json:"verified"`
+	Confidence    string   `json:"confidence"`
+	Discrepancies []string `json:"discrepancies,omitempty"`
+	VerifiedAt    string   `json:"verified_at"`
 }
 
-// verificationCache 保存 ipwho.is 核验结果，供下次相同 IP 直接采用。
+const createCacheTableSQL = `
+CREATE TABLE IF NOT EXISTS verification_cache (
+	ip TEXT PRIMARY KEY,
+	country TEXT NOT NULL,
+	country_code TEXT NOT NULL,
+	province TEXT NOT NULL,
+	city TEXT NOT NULL,
+	verified INTEGER NOT NULL,
+	confidence TEXT NOT NULL,
+	discrepancies TEXT NOT NULL DEFAULT '',
+	verified_at TEXT NOT NULL
+)`
+
+const upsertCacheSQL = `
+INSERT INTO verification_cache
+	(ip, country, country_code, province, city, verified, confidence, discrepancies, verified_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(ip) DO UPDATE SET
+	country = excluded.country,
+	country_code = excluded.country_code,
+	province = excluded.province,
+	city = excluded.city,
+	verified = excluded.verified,
+	confidence = excluded.confidence,
+	discrepancies = excluded.discrepancies,
+	verified_at = excluded.verified_at`
+
+// verificationCache 是「内存热读 + SQLite 持久化」两级缓存：
+// 查询只读内存 map（O(1)，无磁盘 I/O）；新增核验结果增量写入 SQLite（WAL 模式，多进程安全）。
 type verificationCache struct {
-	mu    sync.Mutex
-	path  string
+	mu    sync.RWMutex
+	db    *sql.DB
 	items map[string]cachedLocation
 }
 
 func loadVerificationCache(path string) *verificationCache {
-	c := &verificationCache{path: path, items: make(map[string]cachedLocation)}
+	c := &verificationCache{items: make(map[string]cachedLocation)}
 	if path == "" {
 		return c
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("警告: 读取核验缓存 %s 失败: %v", path, err)
-		}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		log.Printf("警告: 创建核验缓存目录失败: %v，将使用内存缓存", err)
 		return c
 	}
-	if err := json.Unmarshal(data, &c.items); err != nil {
-		log.Printf("警告: 解析核验缓存 %s 失败: %v，将使用空缓存", path, err)
-		c.items = make(map[string]cachedLocation)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		log.Printf("警告: 打开核验缓存 %s 失败: %v，将使用内存缓存", path, err)
+		return c
+	}
+	for _, pragma := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA busy_timeout=5000;"} {
+		if _, err := db.Exec(pragma); err != nil {
+			log.Printf("警告: 设置缓存参数失败 (%s): %v", pragma, err)
+		}
+	}
+	if _, err := db.Exec(createCacheTableSQL); err != nil {
+		log.Printf("警告: 初始化核验缓存表失败: %v，将使用内存缓存", err)
+		_ = db.Close()
+		return c
+	}
+	c.db = db
+
+	rows, err := db.Query(`SELECT ip, country, country_code, province, city, verified, confidence, discrepancies, verified_at FROM verification_cache`)
+	if err != nil {
+		log.Printf("警告: 读取核验缓存失败: %v", err)
+		return c
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ip, discrepancies string
+		var verified int
+		var entry cachedLocation
+		if err := rows.Scan(&ip, &entry.Country, &entry.CountryCode, &entry.Region, &entry.City,
+			&verified, &entry.Confidence, &discrepancies, &entry.VerifiedAt); err != nil {
+			log.Printf("警告: 解析核验缓存行失败: %v", err)
+			continue
+		}
+		entry.Verified = verified != 0
+		if discrepancies != "" {
+			_ = json.Unmarshal([]byte(discrepancies), &entry.Discrepancies)
+		}
+		c.items[ip] = entry
 	}
 	return c
 }
 
-func (c *verificationCache) get(ip string) (*Location, bool) {
-	if c == nil || c.path == "" {
+func (c *verificationCache) get(ip string) (*cachedLocation, bool) {
+	if c == nil {
 		return nil, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	entry, ok := c.items[ip]
 	if !ok {
 		return nil, false
 	}
-	loc := entry.Location
-	return &loc, true
+	return &entry, true
 }
 
-func (c *verificationCache) set(ip string, loc Location) {
-	if c == nil || c.path == "" {
+func (c *verificationCache) set(ip string, res geoResult) {
+	if c == nil {
 		return
+	}
+	entry := cachedLocation{
+		Location:      res.Location,
+		Verified:      res.Verified,
+		Confidence:    res.Confidence,
+		Discrepancies: res.Discrepancies,
+		VerifiedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.items[ip] = cachedLocation{
-		Location:   loc,
-		VerifiedAt: time.Now().UTC().Format(time.RFC3339),
+	c.items[ip] = entry
+	if c.db == nil {
+		return
 	}
-	if err := c.saveLocked(); err != nil {
-		log.Printf("警告: 保存核验缓存 %s 失败: %v", c.path, err)
+	if _, err := c.db.Exec(upsertCacheSQL, ip, entry.Country, entry.CountryCode, entry.Region, entry.City,
+		boolToInt(entry.Verified), entry.Confidence, encodeDiscrepancies(entry.Discrepancies), entry.VerifiedAt); err != nil {
+		log.Printf("警告: 保存核验缓存 %s 失败: %v", ip, err)
 	}
 }
 
-// saveLocked 通过同目录临时文件 + 原子重命名写入，避免并发或中断导致 JSON 损坏。
-func (c *verificationCache) saveLocked() error {
-	data, err := json.MarshalIndent(c.items, "", "  ")
-	if err != nil {
-		return err
+func (c *verificationCache) close() error {
+	if c == nil || c.db == nil {
+		return nil
 	}
-	dir := filepath.Dir(c.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	return c.db.Close()
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
 	}
-	tmp, err := os.CreateTemp(dir, ".ipquery-cache-*.tmp")
-	if err != nil {
-		return err
+	return 0
+}
+
+func encodeDiscrepancies(d []string) string {
+	if len(d) == 0 {
+		return ""
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, c.path)
+	b, _ := json.Marshal(d)
+	return string(b)
 }
 
 // geoResolver 组合 IP2Location 与 DB-IP 两个数据源进行交叉验证，
@@ -219,9 +289,51 @@ type geoResolver struct {
 }
 
 func (g *geoResolver) resolve(addr netip.Addr) geoResult {
-	var res geoResult
-	var ip2Raw, dbipRaw *Location
+	// 0. 严格缓存优先：每次查询入口先检测内存缓存，命中直接返回，跳过双库查询与在线核验。
+	if c, ok := g.cache.get(addr.String()); ok {
+		return geoResult{
+			Location:      c.Location,
+			Verified:      c.Verified,
+			Confidence:    c.Confidence,
+			Source:        sourceCache,
+			Discrepancies: c.Discrepancies,
+		}
+	}
 
+	ip2Raw, dbipRaw := g.lookupLocal(addr)
+	res := geoResult{}
+	res.Confidence, res.Discrepancies = crossValidate(ip2Raw, dbipRaw)
+	res.Verified = res.Confidence == confidenceHigh
+
+	// 1. 国家或省份不一致时，通过 ipwho.is 在线核验并落盘，标记为 ipwho
+	needsVerify := slices.Contains(res.Discrepancies, "country_code") ||
+		slices.Contains(res.Discrepancies, "province")
+	if needsVerify && g.verifier != nil {
+		verified, err := g.verifier.Lookup(addr)
+		if err != nil {
+			log.Printf("警告: ipwho.is 核验 %s 失败: %v", addr, err)
+		} else if verified != nil && !isLocationEmpty(*verified) {
+			res.Location = localizeLocation(*verified)
+			res.Source = sourceIPWho
+			g.cache.set(addr.String(), res)
+			return res
+		}
+	}
+
+	// 2. 在线核验不可用或未触发时，回退到本地裁决规则
+	countryConflict := slices.Contains(res.Discrepancies, "country_code")
+	picked, source := g.selectSource(ip2Raw, dbipRaw, countryConflict)
+	if picked == nil {
+		return res
+	}
+	res.Source = source
+	res.Location = localizeLocation(*picked)
+	return res
+}
+
+// lookupLocal 查询两份本地数据库（均为微秒级），任一失败仅记录警告。
+func (g *geoResolver) lookupLocal(addr netip.Addr) (*Location, *Location) {
+	var ip2Raw, dbipRaw *Location
 	if g.ip2DB != nil {
 		loc, err := g.lookupIP2Location(addr)
 		if err != nil {
@@ -238,42 +350,7 @@ func (g *geoResolver) resolve(addr netip.Addr) geoResult {
 			dbipRaw = loc
 		}
 	}
-
-	res.Confidence, res.Discrepancies = crossValidate(ip2Raw, dbipRaw)
-	res.Verified = res.Confidence == confidenceHigh
-
-	// 1. 本地核验缓存优先，标记为 json
-	if loc, ok := g.cache.get(addr.String()); ok {
-		res.Location = *loc
-		res.Source = sourceJSON
-		return res
-	}
-
-	// 2. 国家或省份不一致时，通过 ipwho.is 在线核验并落盘，标记为 whois
-	needsVerify := slices.Contains(res.Discrepancies, "country_code") ||
-		slices.Contains(res.Discrepancies, "province")
-	if needsVerify && g.verifier != nil {
-		verified, err := g.verifier.Lookup(addr)
-		if err != nil {
-			log.Printf("警告: ipwho.is 核验 %s 失败: %v", addr, err)
-		} else if verified != nil && !isLocationEmpty(*verified) {
-			loc := localizeLocation(*verified)
-			res.Location = loc
-			res.Source = sourceIPWho
-			g.cache.set(addr.String(), loc)
-			return res
-		}
-	}
-
-	// 3. 在线核验不可用或未触发时，回退到本地裁决规则
-	countryConflict := slices.Contains(res.Discrepancies, "country_code")
-	picked, source := g.selectSource(ip2Raw, dbipRaw, countryConflict)
-	if picked == nil {
-		return res
-	}
-	res.Source = source
-	res.Location = localizeLocation(*picked)
-	return res
+	return ip2Raw, dbipRaw
 }
 
 // lookupIP2Location 查询 IP2Location BIN 数据库。

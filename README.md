@@ -15,7 +15,7 @@ Either database can be disabled by passing an empty path (e.g. `-mmdb_path=""`),
 
 - Simple REST API endpoint and CLI query mode
 - **Cross-validation** between IP2Location and DB-IP City Lite: compares ISO country code, region and city, and reports agreement/confidence
-- **Online verification & local cache**: when the two databases disagree on country or province, the service queries `ipwho.is` and caches the verified result in a local JSON file (`ipquery_whois.json`) for subsequent lookups; `source` is set to `ipwho` for a live verification and `json` for a cached one. If verification fails, it falls back to the local rule (country conflict → IP2Location; otherwise DB-IP by default)
+- **Online verification & local cache**: when the two databases disagree on country or province, the service queries `ipwho.is` and stores the verified result in a local SQLite database (`ipquery_whois.db`, WAL mode), loaded into an in-memory cache at startup. Every query checks the cache first; on a hit it returns immediately with `source: "cache"` without touching either local database or the network. `source` is `ipwho` for a live verification and `cache` for a cached one. If verification fails, it falls back to the local rule (country conflict → IP2Location; otherwise DB-IP by default)
 - DB-IP is used as the primary source by default (configurable with `-primary`); if the primary source has no data, the service automatically falls back to the other source
 - IPv6 support through DB-IP (IPv4-only IP2Location lookups are skipped for IPv6 instead of returning corrupted records)
 - Localization via `zh-CN.json`
@@ -84,7 +84,7 @@ ipquery -query 202.106.0.20,8.8.8.8
 | `-mmdb_path` | `./dbip-city-lite.mmdb` | DB-IP City Lite MMDB path; empty disables this source |
 | `-primary` | `dbip` | Primary source (`dbip` or `ip2location`) used when countries agree; ignored on country-code conflicts, where IP2Location always wins |
 | `-verify_remote` | `true` | Query `ipwho.is` when country or province disagrees (2s timeout; failure falls back to local resolution) |
-| `-whois_cache` | `./ipquery_whois.json` | Local JSON cache path for verified results; empty disables caching |
+| `-whois_cache` | `./ipquery_whois.db` | Local SQLite cache path for verified results; empty disables caching |
 | `-port` | `:8080` | HTTP listen address |
 | `-api_key` | `$IPQUERY_API_KEY` | Enables request signature verification |
 | `-locale` | `zh-CN` | Localization file base name (`<locale>.json`) |
@@ -111,19 +111,30 @@ The service returns location data in JSON format:
 
 ### Verification Cache
 
-Verified results are stored in `-whois_cache` (default `./ipquery_whois.json`) in the following format, and adopted on subsequent queries for the same IP with `source: "json"`:
+Verified results are stored in `-whois_cache` (default `./ipquery_whois.db`, SQLite with WAL), and adopted on subsequent queries for the same IP with `source: "cache"`. The cache is loaded into memory at startup; cache hits are O(1) and never hit the local databases or `ipwho.is`. Writes are incremental `UPSERT`s, so multiple processes can safely share the same file.
 
-```json
-{
-  "119.29.29.29": {
-    "country": "中国",
-    "country_code": "CN",
-    "province": "广东省",
-    "city": "广州",
-    "verified_at": "2026-12-23T06:34:22Z"
-  }
-}
+```sql
+CREATE TABLE verification_cache (
+    ip TEXT PRIMARY KEY,
+    country TEXT NOT NULL,
+    country_code TEXT NOT NULL,
+    province TEXT NOT NULL,
+    city TEXT NOT NULL,
+    verified INTEGER NOT NULL,
+    confidence TEXT NOT NULL,
+    discrepancies TEXT NOT NULL DEFAULT '',
+    verified_at TEXT NOT NULL
+);
 ```
+
+Inspect or delete entries with `sqlite3`:
+
+```bash
+sqlite3 ./ipquery_whois.db "SELECT ip, country_code, province, city, verified_at FROM verification_cache;"
+sqlite3 ./ipquery_whois.db "DELETE FROM verification_cache WHERE ip='119.29.29.29';"
+```
+
+To force re-verification of an IP, delete its row or remove the cache file (or pass `-whois_cache=""` to run without persistence).
 
 ### Response Fields
 
@@ -148,7 +159,7 @@ Cross-validation fields:
 - `source`: Which source supplied the returned location:
   - `dbip` / `ip2location` — local database (no online verification needed or verification failed)
   - `ipwho` — live `ipwho.is` verification result
-  - `json` — previously verified result loaded from the local JSON cache
+  - `cache` — previously verified result from the local SQLite cache
 - `discrepancies`: Fields that differ between local databases, from `country_code`, `province`, `city` (omitted when empty)
 
 ## API Endpoint

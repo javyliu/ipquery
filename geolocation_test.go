@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -134,30 +134,62 @@ func TestLocalizeLocation(t *testing.T) {
 }
 
 func TestVerificationCache(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nested", "cache.json")
+	path := filepath.Join(t.TempDir(), "nested", "cache.db")
 	c := loadVerificationCache(path)
+	t.Cleanup(func() { _ = c.close() })
 	if _, ok := c.get("8.8.8.8"); ok {
 		t.Fatal("新缓存不应包含数据")
 	}
 
-	loc := Location{Country: "中国", CountryCode: "CN", Region: "广东省", City: "广州"}
-	c.set("119.29.29.29", loc)
+	res := geoResult{
+		Location:      Location{Country: "中国", CountryCode: "CN", Region: "广东省", City: "广州"},
+		Confidence:    confidenceLow,
+		Discrepancies: []string{"country_code", "province"},
+	}
+	c.set("119.29.29.29", res)
 
 	reloaded := loadVerificationCache(path)
+	t.Cleanup(func() { _ = reloaded.close() })
 	got, ok := reloaded.get("119.29.29.29")
-	if !ok || *got != loc {
-		t.Fatalf("重新加载缓存失败: got=%v ok=%v", got, ok)
+	if !ok || got.Location != res.Location || got.Confidence != confidenceLow ||
+		got.Verified != res.Verified || !reflect.DeepEqual(got.Discrepancies, res.Discrepancies) {
+		t.Fatalf("重新加载缓存失败: got=%+v ok=%v", got, ok)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw map[string]cachedLocation
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatal(err)
-	}
-	if raw["119.29.29.29"].VerifiedAt == "" {
+	if got.VerifiedAt == "" {
 		t.Error("缓存条目缺少 verified_at")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("SQLite 缓存文件未生成: %v", err)
+	}
+
+	// 同一 IP 再次写入应为增量更新而非重复插入
+	res.Location.City = "深圳"
+	c.set("119.29.29.29", res)
+	reloaded2 := loadVerificationCache(path)
+	t.Cleanup(func() { _ = reloaded2.close() })
+	got2, _ := reloaded2.get("119.29.29.29")
+	if got2.City != "深圳" {
+		t.Errorf("增量更新后城市 = %q, want 深圳", got2.City)
+	}
+}
+
+func TestCacheFirstShortCircuit(t *testing.T) {
+	// 不配置任何本地数据库，只预置一条缓存：命中后必须直接返回，不触达核验器
+	c := loadVerificationCache("")
+	c.set("119.29.29.29", geoResult{
+		Location:      Location{Country: "中国", CountryCode: "CN", Region: "广东省", City: "广州"},
+		Confidence:    confidenceLow,
+		Discrepancies: []string{"country_code", "province", "city"},
+	})
+	stub := &stubVerifier{err: errors.New("缓存命中时不应调用在线核验")}
+	g := &geoResolver{cache: c, verifier: stub}
+	got := g.resolve(netip.MustParseAddr("119.29.29.29"))
+	if got.Source != sourceCache || got.Confidence != confidenceLow || got.Location.City != "广州" ||
+		!reflect.DeepEqual(got.Discrepancies, []string{"country_code", "province", "city"}) {
+		t.Errorf("缓存优先短路失败: %+v", got)
+	}
+	if stub.calls != 0 {
+		t.Errorf("缓存命中不应调用在线核验，实际调用 %d 次", stub.calls)
 	}
 }
 
@@ -298,16 +330,18 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 	}
 
 	// 在线核验：国家冲突（119.29.29.29）与省份不一致（114.114.114.114）触发，
-	// 仅城市不一致（202.106.0.20）不触发；结果写缓存，下次直接采用并标记 json
-	cachePath := filepath.Join(t.TempDir(), "whois.json")
+	// 仅城市不一致（202.106.0.20）不触发；结果写缓存，下次直接采用并标记 cache
+	cachePath := filepath.Join(t.TempDir(), "whois.db")
 	stub := &stubVerifier{loc: &Location{CountryCode: "CN", Region: "Guangdong", City: "Guangzhou"}}
+	cache := loadVerificationCache(cachePath)
+	t.Cleanup(func() { _ = cache.close() })
 	resolver = &geoResolver{
 		ip2DB:    ip2DB,
 		mmdb:     mm,
 		primary:  sourceDBIP,
 		locale:   "zh-CN",
 		verifier: stub,
-		cache:    loadVerificationCache(cachePath),
+		cache:    cache,
 	}
 
 	first := queryIP("119.29.29.29")
@@ -315,8 +349,8 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 		t.Errorf("首次核验应标记 whois: %+v", first)
 	}
 	second := queryIP("119.29.29.29")
-	if second.Source != sourceJSON || second.City != "广州" || stub.calls != 1 {
-		t.Errorf("再次查询应命中缓存 json 且不再请求远程: %+v calls=%d", second, stub.calls)
+	if second.Source != sourceCache || second.City != "广州" || stub.calls != 1 {
+		t.Errorf("再次查询应命中缓存 cache 且不再请求远程: %+v calls=%d", second, stub.calls)
 	}
 	if _, err := os.Stat(cachePath); err != nil {
 		t.Errorf("核验缓存文件未生成: %v", err)

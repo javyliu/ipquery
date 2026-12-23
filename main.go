@@ -176,7 +176,7 @@ func main() {
 	mmdbPath := flag.String("mmdb_path", "./dbip-city-lite.mmdb", "DB-IP City Lite MMDB 数据库路径，留空则禁用该数据源")
 	primary := flag.String("primary", sourceDBIP, "主数据源：dbip 或 ip2location（主源无结果时自动回退）")
 	verifyRemote := flag.Bool("verify_remote", true, "国家或省份不一致时是否调用 ipwho.is 在线核验")
-	whoisCache := flag.String("whois_cache", "./ipquery_whois.json", "ipwho.is 核验结果本地缓存路径，留空禁用缓存")
+	whoisCache := flag.String("whois_cache", defaultWhoisCachePath, "ipwho.is 核验结果 SQLite 缓存路径，留空禁用缓存")
 	listenAddr := flag.String("port", ":8080", "API 监听地址")
 	apiKey = flag.String("api_key", os.Getenv("IPQUERY_API_KEY"), "API Key")
 	locale := flag.String("locale", "zh-CN", "本地化文件")
@@ -196,6 +196,7 @@ func main() {
 		locale:  *locale,
 		cache:   loadVerificationCache(*whoisCache),
 	}
+	defer resolver.cache.close()
 	if *verifyRemote {
 		resolver.verifier = newWhoisVerifier(2 * time.Second)
 	}
@@ -226,7 +227,11 @@ func main() {
 	}
 
 	if *verifyRemote {
-		log.Printf("已启用 ipwho.is 在线核验，缓存文件: %s", *whoisCache)
+		if *whoisCache == "" {
+			log.Println("已启用 ipwho.is 在线核验（未启用持久化缓存）")
+		} else {
+			log.Printf("已启用 ipwho.is 在线核验，SQLite 缓存: %s", *whoisCache)
+		}
 	}
 
 	if *query != "" {

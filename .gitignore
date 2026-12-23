@@ -1,6 +1,9 @@
 *.BIN
 *.mmdb
-.env.DS_Store
+*.db
+*.db-shm
+*.db-wal
+.env
 .workbuddy
 *.log
 .DS_Store

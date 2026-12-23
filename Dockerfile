@@ -1,8 +1,11 @@
-# 使用官方 Go 1.24.4 镜像作为构建阶段
-FROM golang:1.24-alpine AS builder
+# 使用固定的 Alpine 3.22 Go 镜像作为构建阶段，避免 latest 标签带来的不确定漏洞基线
+FROM golang:1.25-alpine3.22 AS builder
 
 # 设置工作目录
 WORKDIR /app
+
+# 安装构建和 HTTPS 所需的证书
+RUN apk --no-cache add ca-certificates
 
 # 复制 go.mod 和 go.sum 文件
 COPY go.mod go.sum ./
@@ -17,17 +20,16 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o ipquery .
 # RUN CGO_ENABLED=0 GOOS=dawin GOARCH=arm64 go build -o ipquery .
 
-# 使用轻量级 alpine 镜像作为运行阶段
-FROM alpine:latest
-
-# 安装必要的证书（如果应用需要 HTTPS 或其他 TLS 连接）
-RUN apk --no-cache add ca-certificates
+# 使用空镜像运行静态二进制，避免操作系统组件及其漏洞
+FROM scratch
 
 # 设置工作目录
 WORKDIR /app/
 
-# 从构建阶段复制可执行文件
-COPY --from=builder /app/ipquery /app/zh-CN.json ./
+# 复制可执行文件、翻译资源和 CA 证书
+COPY --from=builder /app/ipquery ./ipquery
+COPY --from=builder /app/zh-CN.json ./zh-CN.json
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 # 暴露应用端口（根据你的应用修改端口号）
 EXPOSE 8080
