@@ -28,7 +28,7 @@ var localization = struct {
 }{}
 
 func loadMap(locale string) {
-	data, err := os.ReadFile(locale + ".json")
+	data, err := os.ReadFile(locale)
 	if err != nil {
 		log.Printf("警告: 无法加载 localization.json: %v。使用空映射。", err)
 		return

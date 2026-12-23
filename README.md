@@ -78,18 +78,18 @@ ipquery -query 202.106.0.20,8.8.8.8
 
 ### Startup Flags
 
-| Flag             | Default                       | Description                                                                                                                          |
-| ---------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `-db_path`       | `./IP2LOCATION-LITE-DB11.BIN` | IP2Location BIN path; empty disables this source                                                                                     |
-| `-mmdb_path`     | `./dbip-city-lite.mmdb`       | DB-IP City Lite MMDB path; empty disables this source                                                                                |
+| Flag             | Default                       | Description                                                                                                                                               |
+| ---------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-db_path`       | `./IP2LOCATION-LITE-DB11.BIN` | IP2Location BIN path; empty disables this source                                                                                                          |
+| `-mmdb_path`     | `./dbip-city-lite.mmdb`       | DB-IP City Lite MMDB path; empty disables this source                                                                                                     |
 | `-primary`       | `dbip`                        | Primary source (`dbip` or `ip2location`), prioritized on `ipwho.is` errors; when remote verification is disabled, IP2Location wins country-code conflicts |
-| `-verify_remote` | `true`                        | Query `ipwho.is` when country or province disagrees; on error falls back to `-primary`                                               |
-| `-whois_cache`   | `./ipquery_whois.db`          | Local SQLite cache path for verified results; empty disables caching                                                                 |
-| `-whois_timeout` | `3s`                          | Timeout for a single `ipwho.is` request (Go duration, e.g. `3s`, `500ms`)                                                           |
-| `-port`          | `:8080`                       | HTTP listen address                                                                                                                  |
-| `-api_key`       | `$IPQUERY_API_KEY`            | Enables request signature verification                                                                                               |
-| `-locale`        | `zh-CN`                       | Localization file base name (`<locale>.json`)                                                                                        |
-| `-query`         | `""`                          | Query comma-separated IPs directly and exit                                                                                          |
+| `-verify_remote` | `true`                        | Query `ipwho.is` when country or province disagrees; on error falls back to `-primary`                                                                    |
+| `-whois_cache`   | `./ipquery_whois.db`          | Local SQLite cache path for verified results; empty disables caching                                                                                      |
+| `-whois_timeout` | `3s`                          | Timeout for a single `ipwho.is` request (Go duration, e.g. `3s`, `500ms`)                                                                                 |
+| `-port`          | `:8080`                       | HTTP listen address                                                                                                                                       |
+| `-api_key`       | `$IPQUERY_API_KEY`            | Enables request signature verification                                                                                                                    |
+| `-locale`        | `zh-CN`                       | Localization file base name (`<locale>.json`)                                                                                                             |
+| `-query`         | `""`                          | Query comma-separated IPs directly and exit                                                                                                               |
 
 ### Response Format
 
@@ -215,6 +215,7 @@ podman run --rm -it -p 8080:8080 \
   -v ./IP2LOCATION-LITE-DB11.BIN:/app/IP2LOCATION-LITE-DB11.BIN \
   -v ./dbip-city-lite.mmdb:/app/dbip-city-lite.mmdb \
   -v ./zh-CN.json:/app/zh-CN.json \
+  -v ./ipquery_whois.db:/app/ipquery_whois.db \
   -e IPQUERY_API_KEY=xxxx \
   javyliu/ipquery:v1.0.8
 ```
