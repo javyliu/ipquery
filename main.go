@@ -41,7 +41,7 @@ func loadMap(path string) {
 }
 
 // mmdbLocaleFromPath 从本地化文件名推导 MMDB names 使用的语言标签，
-// 例如 "./zh-CN.json" -> "zh-CN"。
+// 例如 "./ipdata/zh-CN.json" -> "zh-CN"。
 func mmdbLocaleFromPath(path string) string {
 	base := filepath.Base(path)
 	return strings.TrimSuffix(base, filepath.Ext(base))
@@ -194,15 +194,15 @@ func runQueryMode(ips []string) {
 
 func main() {
 	query := flag.String("query", "", "直接查询 IP 地址（以逗号分隔）")
-	dbPath := flag.String("db_path", "./IP2LOCATION-LITE-DB11.BIN", "IP2Location BIN 数据库路径，留空则禁用该数据源")
-	mmdbPath := flag.String("mmdb_path", "./dbip-city-lite.mmdb", "DB-IP City Lite MMDB 数据库路径，留空则禁用该数据源")
+	dbPath := flag.String("db_path", defaultDBPath, "IP2Location BIN 数据库路径，留空则禁用该数据源")
+	mmdbPath := flag.String("mmdb_path", defaultMMDBPath, "DB-IP City Lite MMDB 数据库路径，留空则禁用该数据源")
 	primary := flag.String("primary", sourceDBIP, "主数据源：dbip 或 ip2location（主源无结果时自动回退）")
 	verifyRemote := flag.Bool("verify_remote", true, "国家或省份不一致时是否调用 ipwho.is 在线核验")
 	whoisCache := flag.String("whois_cache", defaultWhoisCachePath, "ipwho.is 核验结果 SQLite 缓存路径，留空禁用缓存")
 	whoisTimeout := flag.Duration("whois_timeout", defaultWhoisTimeout, "ipwho.is 单次请求超时时间（如 3s、500ms）")
 	listenAddr := flag.String("port", ":8080", "API 监听地址")
 	apiKey = flag.String("api_key", os.Getenv("IPQUERY_API_KEY"), "API Key")
-	locale := flag.String("locale", "./zh-CN.json", "本地化 JSON 文件路径")
+	locale := flag.String("locale", defaultLocalePath, "本地化 JSON 文件路径")
 	flag.Parse()
 
 	if *primary != sourceDBIP && *primary != sourceIP2Location {

@@ -4,7 +4,7 @@ A Go-based service for querying geographic location information by IP address, w
 
 ## Database Requirements
 
-Database files are not included in the repository. Download both databases and place them in the working directory (or pass custom paths via flags):
+Database files are not included in the repository. Download both databases and place them in `./ipdata` by default (or pass custom paths via flags):
 
 1. **IP2LOCATION-LITE-DB11.BIN** (IPv4 only) from [lite.ip2location.com](https://lite.ip2location.com/database-download)
 2. **dbip-city-lite.mmdb** (IPv4 + IPv6) from [db-ip.com/db/download/ip-to-city-lite](https://db-ip.com/db/download/ip-to-city-lite)
@@ -15,10 +15,10 @@ Either database can be disabled by passing an empty path (e.g. `-mmdb_path=""`),
 
 - Simple REST API endpoint and CLI query mode
 - **Cross-validation** between IP2Location and DB-IP City Lite: compares ISO country code, region and city, and reports agreement/confidence
-- **Online verification & local cache**: when the two databases disagree on country or province, the service queries `ipwho.is` and stores the verified result in a local SQLite database (`ipquery_whois.db`, WAL mode), loaded into an in-memory cache at startup. Every query checks the cache first; on a hit it returns immediately with `source: "cache"` without touching either local database or the network. `source` is `ipwho` for a live verification and `cache` for a cached one. Requests time out after `-whois_timeout` (default `3s`); on timeout or any verification error, the service falls back to the `-primary` source (default `dbip`) and sets `source` to the actual source used (`dbip` or `ip2location`)
+- **Online verification & local cache**: when the two databases disagree on country or province, the service queries `ipwho.is` and stores the verified result in a local SQLite database (`./ipdata/ipquery_whois.db`, WAL mode), loaded into an in-memory cache at startup. Every query checks the cache first; on a hit it returns immediately with `source: "cache"` without touching either local database or the network. `source` is `ipwho` for a live verification and `cache` for a cached one. Requests time out after `-whois_timeout` (default `3s`); on timeout or any verification error, the service falls back to the `-primary` source (default `dbip`) and sets `source` to the actual source used (`dbip` or `ip2location`)
 - DB-IP is used as the primary source by default (configurable with `-primary`); if the primary source has no data, the service automatically falls back to the other source
 - IPv6 support through DB-IP (IPv4-only IP2Location lookups are skipped for IPv6 instead of returning corrupted records)
-- Localization via `zh-CN.json`
+- Localization via `./ipdata/zh-CN.json`
 
 ## Installation for Development
 
@@ -54,7 +54,7 @@ Query location information by making a GET request to the `/query` endpoint.
 Start the service with both databases:
 
 ```bash
-ipquery -port :80 -db_path ./IP2LOCATION-LITE-DB11.BIN -mmdb_path ./dbip-city-lite.mmdb -locale ./zh-CN.json
+ipquery -port :80 -db_path ./ipdata/IP2LOCATION-LITE-DB11.BIN -mmdb_path ./ipdata/dbip-city-lite.mmdb -locale ./ipdata/zh-CN.json
 ```
 
 Or with an API key and IP2Location as the primary source:
@@ -78,18 +78,18 @@ ipquery -query 202.106.0.20,8.8.8.8
 
 ### Startup Flags
 
-| Flag             | Default                       | Description                                                                                                                                               |
-| ---------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-db_path`       | `./IP2LOCATION-LITE-DB11.BIN` | IP2Location BIN path; empty disables this source                                                                                                          |
-| `-mmdb_path`     | `./dbip-city-lite.mmdb`       | DB-IP City Lite MMDB path; empty disables this source                                                                                                     |
-| `-primary`       | `dbip`                        | Primary source (`dbip` or `ip2location`), prioritized on `ipwho.is` errors; when remote verification is disabled, IP2Location wins country-code conflicts |
-| `-verify_remote` | `true`                        | Query `ipwho.is` when country or province disagrees; on error falls back to `-primary`                                                                    |
-| `-whois_cache`   | `./ipquery_whois.db`          | Local SQLite cache path for verified results; empty disables caching                                                                                      |
-| `-whois_timeout` | `3s`                          | Timeout for a single `ipwho.is` request (Go duration, e.g. `3s`, `500ms`)                                                                                 |
-| `-port`          | `:8080`                       | HTTP listen address                                                                                                                                       |
-| `-api_key`       | `$IPQUERY_API_KEY`            | Enables request signature verification                                                                                                                    |
-| `-locale`        | `./zh-CN.json`                | Localization JSON file path; the filename stem (e.g. `zh-CN`) is also used as the MMDB language tag                                                      |
-| `-query`         | `""`                          | Query comma-separated IPs directly and exit                                                                                                               |
+| Flag             | Default                              | Description                                                                                                                                               |
+| ---------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-db_path`       | `./ipdata/IP2LOCATION-LITE-DB11.BIN` | IP2Location BIN path; empty disables this source                                                                                                          |
+| `-mmdb_path`     | `./ipdata/dbip-city-lite.mmdb`       | DB-IP City Lite MMDB path; empty disables this source                                                                                                     |
+| `-primary`       | `dbip`                               | Primary source (`dbip` or `ip2location`), prioritized on `ipwho.is` errors; when remote verification is disabled, IP2Location wins country-code conflicts |
+| `-verify_remote` | `true`                               | Query `ipwho.is` when country or province disagrees; on error falls back to `-primary`                                                                    |
+| `-whois_cache`   | `./ipdata/ipquery_whois.db`          | Local SQLite cache path for verified results; empty disables caching                                                                                      |
+| `-whois_timeout` | `3s`                                 | Timeout for a single `ipwho.is` request (Go duration, e.g. `3s`, `500ms`)                                                                                 |
+| `-port`          | `:8080`                              | HTTP listen address                                                                                                                                       |
+| `-api_key`       | `$IPQUERY_API_KEY`                   | Enables request signature verification                                                                                                                    |
+| `-locale`        | `./ipdata/zh-CN.json`                | Localization JSON file path; the filename stem (e.g. `zh-CN`) is also used as the MMDB language tag                                                      |
+| `-query`         | `""`                                 | Query comma-separated IPs directly and exit                                                                                                               |
 
 ### Response Format
 
@@ -112,7 +112,7 @@ The service returns location data in JSON format:
 
 ### Verification Cache
 
-Verified results are stored in `-whois_cache` (default `./ipquery_whois.db`, SQLite with WAL), and adopted on subsequent queries for the same IP with `source: "cache"`. The cache is loaded into memory at startup; cache hits are O(1) and never hit the local databases or `ipwho.is`. Writes are incremental `UPSERT`s, so multiple processes can safely share the same file.
+Verified results are stored in `-whois_cache` (default `./ipdata/ipquery_whois.db`, SQLite with WAL), and adopted on subsequent queries for the same IP with `source: "cache"`. The cache is loaded into memory at startup; cache hits are O(1) and never hit the local databases or `ipwho.is`. Writes are incremental `UPSERT`s, so multiple processes can safely share the same file.
 
 ```sql
 CREATE TABLE verification_cache (
@@ -131,8 +131,8 @@ CREATE TABLE verification_cache (
 Inspect or delete entries with `sqlite3`:
 
 ```bash
-sqlite3 ./ipquery_whois.db "SELECT ip, country_code, province, city, verified_at FROM verification_cache;"
-sqlite3 ./ipquery_whois.db "DELETE FROM verification_cache WHERE ip='119.29.29.29';"
+sqlite3 ./ipdata/ipquery_whois.db "SELECT ip, country_code, province, city, verified_at FROM verification_cache;"
+sqlite3 ./ipdata/ipquery_whois.db "DELETE FROM verification_cache WHERE ip='119.29.29.29';"
 ```
 
 To force re-verification of an IP, delete its row or remove the cache file (or pass `-whois_cache=""` to run without persistence).
@@ -199,12 +199,11 @@ go test ./...
 
 ## Using Docker or Podman
 
-Mount both database files into the container:
+Mount the `ipdata` directory into the container:
 
 ```bash
 podman run --rm -it -p 8080:8080 \
-  -v ./IP2LOCATION-LITE-DB11.BIN:/app/IP2LOCATION-LITE-DB11.BIN \
-  -v ./dbip-city-lite.mmdb:/app/dbip-city-lite.mmdb \
+  -v ./ipdata:/app/ipdata \
   javyliu/ipquery:v1.0.8
 ```
 
@@ -212,20 +211,17 @@ To specify an `IPQUERY_API_KEY` environment variable:
 
 ```bash
 podman run --rm -it -p 8080:8080 \
-  -v ./IP2LOCATION-LITE-DB11.BIN:/app/IP2LOCATION-LITE-DB11.BIN \
-  -v ./dbip-city-lite.mmdb:/app/dbip-city-lite.mmdb \
-  -v ./zh-CN.json:/app/zh-CN.json \
-  -v ./ipquery_whois.db:/app/ipquery_whois.db \
+  -v ./ipdata:/app/ipdata \
   -e IPQUERY_API_KEY=xxxx \
   javyliu/ipquery:v1.0.8
 ```
 
 ## Localization
 
-`-locale` takes the path to a localization JSON file; the default is `./zh-CN.json`. Its filename stem (without directory and `.json` extension) is also used as the language tag for DB-IP MMDB country names, e.g. `zh-CN.json` -> `zh-CN`.
+`-locale` takes the path to a localization JSON file; the default is `./ipdata/zh-CN.json`. Its filename stem (without directory and `.json` extension) is also used as the language tag for DB-IP MMDB country names, e.g. `zh-CN.json` -> `zh-CN`.
 
 ```bash
-ipquery -locale=./zh-CN.json
+ipquery -locale=./ipdata/zh-CN.json
 ```
 
 The localization file format is:

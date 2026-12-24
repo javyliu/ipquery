@@ -190,6 +190,7 @@ func TestMMDBLocaleFromPath(t *testing.T) {
 		path string
 		want string
 	}{
+		{defaultLocalePath, "zh-CN"},
 		{"./zh-CN.json", "zh-CN"},
 		{"zh-CN.json", "zh-CN"},
 		{"/etc/ipquery/en-US.json", "en-US"},
@@ -318,10 +319,8 @@ func (s *stubVerifier) Lookup(netip.Addr) (*Location, error) {
 }
 
 func TestQueryIPWithRealDatabases(t *testing.T) {
-	const (
-		binPath  = "./IP2LOCATION-LITE-DB11.BIN"
-		mmdbPath = "./dbip-city-lite.mmdb"
-	)
+	binPath := defaultDBPath
+	mmdbPath := defaultMMDBPath
 	if _, err := os.Stat(binPath); err != nil {
 		t.Skipf("跳过集成测试: 缺少 %s", binPath)
 	}
@@ -346,13 +345,13 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 
 	origResolver := resolver
 	t.Cleanup(func() { resolver = origResolver })
-	loadMap("zh-CN.json")
+	loadMap(defaultLocalePath)
 
 	resolver = &geoResolver{
 		ip2DB:   ip2DB,
 		mmdb:    mm,
 		primary: sourceDBIP,
-		locale:  mmdbLocaleFromPath("zh-CN.json"),
+		locale:  mmdbLocaleFromPath(defaultLocalePath),
 		cache:   loadVerificationCache(""),
 	}
 
@@ -421,7 +420,7 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 		ip2DB:    ip2DB,
 		mmdb:     mm,
 		primary:  sourceDBIP,
-		locale:   mmdbLocaleFromPath("zh-CN.json"),
+		locale:   mmdbLocaleFromPath(defaultLocalePath),
 		verifier: stub,
 		cache:    cache,
 	}
@@ -453,7 +452,7 @@ func TestQueryIPWithRealDatabases(t *testing.T) {
 		ip2DB:    ip2DB,
 		mmdb:     mm,
 		primary:  sourceDBIP,
-		locale:   mmdbLocaleFromPath("zh-CN.json"),
+		locale:   mmdbLocaleFromPath(defaultLocalePath),
 		verifier: &stubVerifier{err: os.ErrDeadlineExceeded},
 		cache:    fallbackCache,
 	}

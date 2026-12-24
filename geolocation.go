@@ -31,8 +31,13 @@ const (
 	confidenceLow        = "low"
 	confidenceUnverified = "unverified"
 
+	defaultDataDir    = "./ipdata"
+	defaultDBPath     = defaultDataDir + "/IP2LOCATION-LITE-DB11.BIN"
+	defaultMMDBPath   = defaultDataDir + "/dbip-city-lite.mmdb"
+	defaultLocalePath = defaultDataDir + "/zh-CN.json"
+
 	defaultWhoisBaseURL   = "https://ipwho.is"
-	defaultWhoisCachePath = "./ipquery_whois.db"
+	defaultWhoisCachePath = defaultDataDir + "/ipquery_whois.db"
 	defaultWhoisTimeout   = 3 * time.Second
 )
 

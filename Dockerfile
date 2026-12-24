@@ -33,10 +33,8 @@ COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifi
 # 暴露应用端口（根据你的应用修改端口号）
 EXPOSE 8080
 
-# 运行时需挂载数据库文件，例如：
-# -v ./IP2LOCATION-LITE-DB11.BIN:/app/IP2LOCATION-LITE-DB11.BIN
-# -v ./dbip-city-lite.mmdb:/app/dbip-city-lite.mmdb
-# -v ./zh-CN.json:/app/zh-CN.json
+# 运行时需挂载 ipdata 数据目录（含 BIN/MMDB/本地化文件及核验缓存），例如：
+# -v ./ipdata:/app/ipdata
 
 # 运行应用
 CMD ["./ipquery"]
